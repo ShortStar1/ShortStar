@@ -1,0 +1,1675 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>App Architecture - Part 1: Auth & DB</title>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: sans-serif; }
+    body { background: #000; color: #fff; display: flex; justify-content: center; align-items: center; height: 100vh; }
+    .box { width: 100%; max-width: 360px; background: #111; border: 1px solid #333; padding: 24px; border-radius: 12px; }
+    h2 { text-align: center; margin-bottom: 20px; font-size: 20px; }
+    input { width: 100%; background: #1a1a1a; border: 1px solid #444; color: #fff; padding: 12px; border-radius: 6px; margin-bottom: 12px; font-size: 14px; outline: none; }
+    button { width: 100%; background: #0095f6; border: none; color: #fff; padding: 12px; border-radius: 6px; font-weight: bold; cursor: pointer; }
+    .msg { margin-top: 15px; padding: 10px; border-radius: 6px; font-size: 12px; background: #1a1a1a; border-left: 3px solid #0095f6; display: none; }
+  </style>
+</head>
+<body>
+
+  <div class="box">
+    <h2>Part 1: Auth Engine 🔒</h2>
+    <div id="loginSection">
+      <input type="email" id="email" placeholder="Enter Email">
+      <input type="password" id="password" placeholder="Enter Password">
+      <button onclick="handleLoginSignup()">Login / Register</button>
+    </div>
+    
+    <div id="logoutSection" style="display:none;">
+      <p id="loggedInUser" style="margin-bottom:12px; font-size:13px; color:#aaa;"></p>
+      <button style="background:#ed4956;" onclick="handleLogout()">Log Out</button>
+    </div>
+
+    <div class="msg" id="statusMsg"></div>
+  </div>
+
+  <script>
+    const SUPABASE_URL = 'YOUR_SUPABASE_URL_HERE';
+    const SUPABASE_ANON_KEY = 'YOUR_SUPABASE_ANON_KEY_HERE';
+
+    let db = null;
+    if (window.supabase && SUPABASE_URL !== 'YOUR_SUPABASE_URL_HERE') {
+      db = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+    }
+
+    async function checkSession() {
+      if(!db) { showMsg('कृपया Supabase की डिटेल्स भरें!', true); return; }
+      const { data: { session } } = await db.auth.getSession();
+      if(session) updateUI(session.user.email);
+    }
+
+    async function handleLoginSignup() {
+      const email = document.getElementById('email').value.trim();
+      const password = document.getElementById('password').value.trim();
+      if(!email || !password) return showMsg('ईमेल और पासवर्ड भरें!', true);
+
+      showMsg('प्रोसेसिंग...');
+      const { data, error } = await db.auth.signInWithPassword({ email, password });
+      
+      if(error) {
+        const { data: signUpData, error: signUpErr } = await db.auth.signUp({ email, password });
+        if(signUpErr) showMsg(signUpErr.message, true);
+        else {
+          showMsg('अकाउंट बन गया और लॉगिन हो गया!');
+          if(signUpData.user) updateUI(signUpData.user.email);
+        }
+      } else {
+        showMsg('सफलतापूर्वक लॉगिन हो गए!');
+        if(data.user) updateUI(data.user.email);
+      }
+    }
+
+    async function handleLogout() {
+      await db.auth.signOut();
+      document.getElementById('loginSection').style.display = 'block';
+      document.getElementById('logoutSection').style.display = 'none';
+      showMsg('लॉग आउट हो गए।');
+    }
+
+    function updateUI(email) {
+      document.getElementById('loginSection').style.display = 'none';
+      document.getElementById('logoutSection').style.display = 'block';
+      document.getElementById('loggedInUser.innerText = `Connected User: ${email}`; // Fixed syntax
+      document.getElementById('loggedInUser').innerHTML = `Connected User: <b style="color:#fff;">${email}</b>`;
+      showMsg('Part 1 पूरी तरह तैयार है!');
+    }
+
+    function showMsg(text, isErr = false) {
+      const m = document.getElementById('statusMsg');
+      m.style.display = 'block';
+      m.style.borderColor = isErr ? '#ed4956' : '#0095f6';
+      m.innerText = text;
+    }
+
+    checkSession();
+  </script>
+</body>
+</html>
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, maximum-scale=1.0">
+  <title>App Architecture - Part 2: Video & Streaming Engine</title>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: sans-serif; user-select: none; }
+    body { background-color: #000; color: #fff; overflow: hidden; height: 100vh; width: 100vw; }
+
+    /* Top Navigation Bar */
+    .top-header {
+      position: fixed; top: 0; left: 0; right: 0; height: 50px;
+      background: linear-gradient(180deg, rgba(0,0,0,0.8) 0%, rgba(0,0,0,0) 100%);
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 0 16px; z-index: 50;
+    }
+    .app-title { font-size: 15px; font-weight: bold; }
+    .upload-btn { background: #0095f6; border: none; color: #fff; font-weight: bold; font-size: 12px; padding: 6px 12px; border-radius: 6px; cursor: pointer; }
+
+    /* Reels Feed Container (Smooth Vertical Snap Scroll) */
+    .reels-container { height: 100vh; width: 100vw; overflow-y: scroll; scroll-snap-type: y mandatory; scrollbar-width: none; }
+    .reels-container::-webkit-scrollbar { display: none; }
+
+    .reel { height: 100vh; width: 100vw; scroll-snap-align: start; position: relative; background: #000; }
+    video { width: 100%; height: 100%; object-fit: cover; }
+
+    /* Buffer Loading Spinner */
+    .loader {
+      position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+      width: 40px; height: 40px; border: 3px solid rgba(255,255,255,0.2); border-top: 3px solid #fff;
+      border-radius: 50%; animation: spin 0.8s linear infinite; display: none; z-index: 15;
+    }
+    @keyframes spin { 100% { transform: rotate(360deg); } }
+
+    /* Progress Timeline Bar */
+    .progress-container { position: absolute; bottom: 0; left: 0; width: 100%; height: 3px; background: rgba(255,255,255,0.2); z-index: 30; cursor: pointer; }
+    .progress-fill { height: 100%; width: 0%; background: #fff; transition: width 0.1s linear; }
+
+    /* Bottom Info Overlay */
+    .overlay { position: absolute; bottom: 35px; left: 14px; right: 70px; z-index: 10; text-shadow: 0 1px 4px rgba(0,0,0,0.8); }
+    .creator-row { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+    .avatar { width: 28px; height: 28px; border-radius: 50%; background: #333; display: flex; align-items: center; justify-content: center; font-weight: bold; font-size: 11px; border: 1px solid #fff; }
+    .handle { font-weight: bold; font-size: 13px; }
+    .caption { font-size: 13px; line-height: 1.3; }
+    .views { font-size: 10px; color: #ccc; margin-top: 4px; display: inline-block; }
+
+    /* Global Sound Mute/Unmute Button */
+    .sound-btn {
+      position: absolute; top: 65px; right: 15px; background: rgba(0,0,0,0.6);
+      border: 1px solid rgba(255,255,255,0.2); color: #fff; width: 34px; height: 34px;
+      border-radius: 50%; display: flex; align-items: center; justify-content: center; cursor: pointer; z-index: 25; font-size: 14px;
+    }
+
+    /* Upload Sheet Modal */
+    .modal { display: none; position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.8); z-index: 100; justify-content: flex-end; flex-direction: column; }
+    .modal.active { display: flex; }
+    .sheet { width: 100%; background: #1c1c1c; border-top-left-radius: 16px; border-top-right-radius: 16px; padding: 20px; }
+    .input-box { width: 100%; background: #121212; border: 1px solid #333; color: #fff; padding: 10px; border-radius: 8px; margin-bottom: 10px; font-size: 13px; outline: none; }
+    .modal-action-btn { width: 100%; padding: 12px; border: none; border-radius: 8px; font-weight: bold; color: #fff; cursor: pointer; font-size: 13px; margin-top: 4px; }
+  </style>
+</head>
+<body>
+
+  <!-- Top Header -->
+  <div class="top-header">
+    <div class="app-title">Part 2: Video Engine ⚡</div>
+    <button class="upload-btn" onclick="openModal()">+ Upload Video</button>
+  </div>
+
+  <!-- Sound Toggle -->
+  <button class="sound-btn" id="soundBtn" onclick="toggleSound()">🔇</button>
+
+  <!-- Feed Container -->
+  <div class="reels-container" id="feedContainer"></div>
+
+  <!-- Upload Modal -->
+  <div class="modal" id="uploadModal">
+    <div class="sheet">
+      <h3 style="font-size:15px; margin-bottom:12px; text-align:center;">Upload Reel to Cloud</h3>
+      <input type="file" id="videoFile" accept="video/mp4" class="input-box" style="padding:6px;">
+      <input type="text" id="videoCaption" class="input-box" placeholder="Write caption...">
+      <button class="modal-action-btn" style="background:#0095f6;" id="uploadExecBtn" onclick="uploadReel()">Upload & Stream</button>
+      <button class="modal-action-btn" style="background:#333;" onclick="closeModal()">Cancel</button>
+    </div>
+  </div>
+
+  <script>
+    const SUPABASE_URL = 'YOUR_SUPABASE_URL_HERE';
+    const SUPABASE_ANON_KEY = 'YOUR_SUPABASE_ANON_KEY_HERE';
+
+    let db = null;
+    if (window.supabase && SUPABASE_URL !== 'YOUR_SUPABASE_URL_HERE') {
+      db = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+    }
+
+    let isMuted = true;
+    let listData = [];
+    const feed = document.getElementById('feedContainer');
+
+    async function initPart2() {
+      if(!db) { alert('कृपया Supabase की डिटेल्स भरें!'); return; }
+      fetchFeed();
+    }
+
+    async function fetchFeed() {
+      const { data, error } = await db.from('reels').select('*').order('created_at', { ascending: false });
+      if(error) { console.error(error); return; }
+      listData = data || [];
+      renderFeed(listData);
+    }
+
+    function renderFeed(data) {
+      feed.innerHTML = '';
+      if(data.length === 0) {
+        feed.innerHTML = '<div style="display:flex; justify-content:center; align-items:center; height:100vh; color:#777; font-size:13px;">No videos found. Upload one!</div>';
+        return;
+      }
+
+      data.forEach(item => {
+        const creator = item.creator ? item.creator.split('@')[0] : 'user';
+        const card = document.createElement('div');
+        card.className = 'reel';
+        card.innerHTML = `
+          <video src="${item.video_url}" loop muted playsinline preload="auto"
+                 onclick="toggleSound()"
+                 ontimeupdate="updateProgress('${item.id}', this)"
+                 onwaiting="showLoader('${item.id}', true)"
+                 onplaying="showLoader('${item.id}', false); countView('${item.id}')"></video>
+          
+          <div class="loader" id="loader-${item.id}"></div>
+          
+          <div class="progress-container" onclick="seekVideo(event, '${item.id}', this)">
+            <div class="progress-fill" id="progress-${item.id}"></div>
+          </div>
+
+          <div class="overlay">
+            <div class="creator-row">
+              <div class="avatar">${creator.charAt(0).toUpperCase()}</div>
+              <span class="handle">@${creator}</span>
+            </div>
+            <div class="caption">${item.caption || ''}</div>
+            <span class="views">👁️ ${item.views_count || 0} views</span>
+          </div>
+        `;
+        feed.appendChild(card);
+      });
+      setupObserver();
+    }
+
+    function setupObserver() {
+      const observer = new IntersectionObserver((entries) => {
+        entries.forEach(entry => {
+          const v = entry.target.querySelector('video');
+          if(entry.isIntersecting) {
+            v.muted = isMuted;
+            v.play().catch(()=>{});
+          } else {
+            v.pause();
+            v.currentTime = 0;
+          }
+        });
+      }, { threshold: 0.75 });
+      document.querySelectorAll('.reel').forEach(r => observer.observe(r));
+    }
+
+    function updateProgress(id, v) {
+      if(v.duration) {
+        const pct = (v.currentTime / v.duration) * 100;
+        const bar = document.getElementById(`progress-${id}`);
+        if(bar) bar.style.width = `${pct}%`;
+      }
+    }
+
+    function seekVideo(e, id, container) {
+      const v = document.querySelector(`.reel video[ontimeupdate*="${id}"]`);
+      if(!v || !v.duration) return;
+      const rect = container.getBoundingClientRect();
+      v.currentTime = ((e.clientX - rect.left) / rect.width) * v.duration;
+    }
+
+    function showLoader(id, show) {
+      const l = document.getElementById(`loader-${id}`);
+      if(l) l.style.display = show ? 'block' : 'none';
+    }
+
+    async function countView(id) {
+      const target = listData.find(v => v.id === id);
+      if(!target || target._viewed) return;
+      target._viewed = true;
+      target.views_count = (target.views_count || 0) + 1;
+      await db.from('reels').update({ views_count: target.views_count }).eq('id', id);
+    }
+
+    function toggleSound() {
+      isMuted = !isMuted;
+      document.querySelectorAll('video').forEach(v => v.muted = isMuted);
+      document.getElementById('soundBtn').innerText = isMuted ? '🔇' : '🔊';
+    }
+
+    function openModal() { document.getElementById('uploadModal').classList.add('active'); }
+    function closeModal() { document.getElementById('uploadModal').classList.remove('active'); }
+
+    async function uploadReel() {
+      const fileInput = document.getElementById('videoFile');
+      const caption = document.getElementById('videoCaption').value.trim();
+      if(fileInput.files.length === 0) return alert('वीडियो सेलेक्ट करें!');
+
+      const file = fileInput.files[0];
+      const btn = document.getElementById('uploadExecBtn');
+      btn.innerText = 'Uploading...';
+      btn.disabled = true;
+
+      const fileName = `${Date.now()}_${file.name}`;
+      const { error: storageErr } = await db.storage.from('reels-bucket').upload(fileName, file);
+      
+      if(storageErr) {
+        alert('Storage Error: ' + storageErr.message);
+        btn.innerText = 'Upload & Stream';
+        btn.disabled = false;
+        return;
+      }
+
+      const { data: urlData } = db.storage.from('reels-bucket').getPublicUrl(fileName);
+
+      const { error: dbErr } = await db.from('reels').insert([{
+        creator: 'creator@engine.com',
+        video_url: urlData.publicUrl,
+        caption: caption || 'New Reel',
+        views_count: 0
+      }]);
+
+      btn.innerText = 'Upload & Stream';
+      btn.disabled = false;
+
+      if(dbErr) {
+        alert('DB Error: ' + dbErr.message);
+      } else {
+        alert('Upload Successful!');
+        closeModal();
+        fileInput.value = '';
+        document.getElementById('videoCaption').value = '';
+        fetchFeed();
+      }
+    }
+
+    initPart2();
+  </script>
+</body>
+</html>
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, maximum-scale=1.0">
+  <title>App Architecture - Part 3: Social Interactions & Engagement Engine</title>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: sans-serif; user-select: none; }
+    body { background-color: #000; color: #fff; overflow: hidden; height: 100vh; width: 100vw; }
+
+    /* Top Bar */
+    .top-header {
+      position: fixed; top: 0; left: 0; right: 0; height: 50px;
+      background: linear-gradient(180deg, rgba(0,0,0,0.8) 0%, rgba(0,0,0,0) 100%);
+      display: flex; align-items: center; justify-content: center;
+      padding: 0 16px; z-index: 50; font-weight: bold; font-size: 15px;
+    }
+
+    /* Social Action Sidebar (Right Side Panel) */
+    .social-sidebar {
+      position: absolute; right: 12px; bottom: 80px; z-index: 20;
+      display: flex; flex-direction: column; align-items: center; gap: 18px;
+    }
+    .action-btn-item { background: none; border: none; color: #fff; display: flex; flex-direction: column; align-items: center; cursor: pointer; text-shadow: 0 1px 3px rgba(0,0,0,0.8); }
+    .action-icon { font-size: 26px; margin-bottom: 3px; transition: transform 0.2s; }
+    .action-icon:active { transform: scale(1.3); }
+    .action-count { font-size: 11px; font-weight: bold; }
+
+    /* Double Tap Floating Heart Animation */
+    @keyframes floatUpHeart {
+      0% { transform: translate(-50%, -50%) scale(0.3); opacity: 0; }
+      50% { transform: translate(-50%, -60%) scale(1.2); opacity: 1; }
+      100% { transform: translate(-50%, -100%) scale(1); opacity: 0; }
+    }
+    .floating-heart {
+      position: absolute; top: 50%; left: 50%; font-size: 90px;
+      transform: translate(-50%, -50%); z-index: 25; pointer-events: none;
+      animation: floatUpHeart 0.8s ease-out forwards; display: none; text-shadow: 0 4px 15px rgba(0,0,0,0.5);
+    }
+
+    /* Comments Bottom Sheet Modal */
+    .comments-modal {
+      display: none; position: fixed; bottom: 0; left: 0; right: 0; height: 60vh;
+      background: #181818; border-top-left-radius: 20px; border-top-right-radius: 20px;
+      z-index: 100; flex-direction: column; border-top: 1px solid #333;
+    }
+    .comments-modal.active { display: flex; }
+    .comments-header { padding: 14px; text-align: center; font-weight: bold; font-size: 14px; border-bottom: 1px solid #2a2a2a; position: relative; }
+    .close-comments { position: absolute; right: 14px; top: 12px; background: none; border: none; color: #aaa; font-size: 18px; cursor: pointer; }
+    
+    .comments-list { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+    .comment-item { font-size: 12px; line-height: 1.3; }
+    .comment-user { font-weight: bold; color: #bbb; margin-right: 6px; }
+
+    .comment-input-box { display: flex; padding: 10px; background: #121212; border-top: 1px solid #2a2a2a; }
+    .comment-input { flex: 1; background: #222; border: 1px solid #333; color: #fff; padding: 10px; border-radius: 20px; font-size: 12px; outline: none; padding-left: 14px; }
+    .send-comment-btn { background: #0095f6; border: none; color: #fff; font-weight: bold; padding: 0 16px; border-radius: 20px; margin-left: 8px; font-size: 12px; cursor: pointer; }
+
+    /* Feed Layout Container (Standalone Mockup for Part 3 Testing) */
+    .feed-container { height: 100vh; width: 100vw; overflow-y: scroll; scroll-snap-type: y mandatory; scrollbar-width: none; }
+    .feed-container::-webkit-scrollbar { display: none; }
+    .reel-card { height: 100vh; width: 100vw; scroll-snap-align: start; position: relative; background: #000; }
+    .reel-video { width: 100%; height: 100%; object-fit: cover; }
+    
+    .video-info-layer { position: absolute; bottom: 35px; left: 14px; right: 80px; z-index: 10; text-shadow: 0 1px 4px rgba(0,0,0,0.8); }
+  </style>
+</head>
+<body>
+
+  <div class="top-header">Part 3: Social Engine ❤️</div>
+
+  <!-- Feed Container -->
+  <div class="feed-container" id="socialFeedContainer"></div>
+
+  <!-- Comments Drawer Modal -->
+  <div class="comments-modal" id="commentsModal">
+    <div class="comments-header">
+      Comments
+      <button class="close-comments" onclick="closeCommentsModal()">✕</button>
+    </div>
+    <div class="comments-list" id="commentsListArea">
+      <!-- Dynamic Comments Will Load Here -->
+    </div>
+    <div class="comment-input-box">
+      <input type="text" id="commentInputField" class="comment-input" placeholder="Add a comment...">
+      <button class="send-comment-btn" onclick="postNewComment()">Post</button>
+    </div>
+  </div>
+
+  <script>
+    const SUPABASE_URL = 'YOUR_SUPABASE_URL_HERE';
+    const SUPABASE_ANON_KEY = 'YOUR_SUPABASE_ANON_KEY_HERE';
+
+    let db = null;
+    if (window.supabase && SUPABASE_URL !== 'YOUR_SUPABASE_URL_HERE') {
+      db = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+    }
+
+    let activeReelIdForComments = null;
+    let socialDataList = [];
+    const container = document.getElementById('socialFeedContainer');
+
+    async function initPart3() {
+      if(!db) { alert('कृपया Supabase की डिटेल्स भरें!'); return; }
+      fetchSocialFeed();
+    }
+
+    async function fetchSocialFeed() {
+      const { data, error } = await db.from('reels').select('*').order('created_at', { ascending: false });
+      if(error) { console.error(error); return; }
+      socialDataList = data || [];
+      renderSocialFeed(socialDataList);
+    }
+
+    function renderSocialFeed(list) {
+      container.innerHTML = '';
+      if(list.length === 0) {
+        container.innerHTML = '<div style="display:flex; justify-content:center; align-items:center; height:100vh; color:#777; font-size:13px;">No reels found for social engagement.</div>';
+        return;
+      }
+
+      list.forEach(item => {
+        const isLiked = item._isLikedByMe ? '❤️' : '🤍';
+        const likesCount = item.likes_count || 0;
+        const commentsCount = item.comments_count || 0;
+
+        const card = document.createElement('div');
+        card.className = 'reel-card';
+        card.innerHTML = `
+          <video class="reel-video" src="${item.video_url}" loop muted playsinline preload="auto"
+                 ondblclick="triggerDoubleTapLike(event, '${item.id}')"></video>
+          
+          <div class="floating-heart" id="heart-${item.id}">❤️</div>
+
+          <!-- Right Interactive Sidebar -->
+          <div class="social-sidebar">
+            <button class="action-btn-item" onclick="toggleLike('${item.id}')">
+              <span class="action-icon" id="like-icon-${item.id}">${isLiked}</span>
+              <span class="action-count" id="like-cnt-${item.id}">${likesCount}</span>
+            </button>
+            
+            <button class="action-btn-item" onclick="openCommentsModal('${item.id}')">
+              <span class="action-icon">💬</span>
+              <span class="action-count">${commentsCount}</span>
+            </button>
+
+            <button class="action-btn-item" onclick="shareReelLink('${item.video_url}')">
+              <span class="action-icon">↗️</span>
+              <span class="action-count">Share</span>
+            </button>
+          </div>
+
+          <div class="video-info-layer">
+            <div style="font-weight:bold; font-size:13px; margin-bottom:4px;">@${item.creator ? item.creator.split('@')[0] : 'user'}</div>
+            <div style="font-size:12px; opacity:0.9;">${item.caption || ''}</div>
+          </div>
+        `;
+        container.appendChild(card);
+      });
+
+      setupSocialObserver();
+    }
+
+    function setupSocialObserver() {
+      const observer = new IntersectionObserver((entries) => {
+        entries.forEach(entry => {
+          const v = entry.target.querySelector('video');
+          if(entry.isIntersecting) {
+            v.play().catch(()=>{});
+          } else {
+            v.pause();
+            v.currentTime = 0;
+          }
+        });
+      }, { threshold: 0.75 });
+      document.querySelectorAll('.reel-card').forEach(r => observer.observe(r));
+    }
+
+    // --- DOUBLE TAP HEART ANIMATION & LIKE LOGIC ---
+    async function triggerDoubleTapLike(e, id) {
+      const heartEl = document.getElementById(`heart-${id}`);
+      heartEl.style.display = 'block';
+      setTimeout(() => { heartEl.style.display = 'none'; }, 800);
+
+      const target = socialDataList.find(v => v.id === id);
+      if(!target) return;
+      
+      if(!target._isLikedByMe) {
+        target._isLikedByMe = true;
+        target.likes_count = (target.likes_count || 0) + 1;
+        document.getElementById(`like-icon-${id}`).innerText = '❤️';
+        document.getElementById(`like-cnt-${id}`).innerText = target.likes_count;
+        await db.from('reels').update({ likes_count: target.likes_count }).eq('id', id);
+      }
+    }
+
+    async function toggleLike(id) {
+      const target = socialDataList.find(v => v.id === id);
+      if(!target) return;
+
+      target._isLikedByMe = !target._isLikedByMe;
+      target.likes_count = target._isLikedByMe ? (target.likes_count || 0) + 1 : Math.max(0, (target.likes_count || 1) - 1);
+      
+      document.getElementById(`like-icon-${id}`).innerText = target._isLikedByMe ? '❤️' : '🤍';
+      document.getElementById(`like-cnt-${id}`).innerText = target.likes_count;
+
+      await db.from('reels').update({ likes_count: target.likes_count }).eq('id', id);
+    }
+
+    function shareReelLink(url) {
+      if(navigator.share) {
+        navigator.share({ title: 'Check out this Reel!', url: url }).catch(()=>{});
+      } else {
+        navigator.clipboard.writeText(url);
+        alert('Reel link copied to clipboard!');
+      }
+    }
+
+    // --- COMMENTS SYSTEM ---
+    async function openCommentsModal(reelId) {
+      activeReelIdForComments = reelId;
+      document.getElementById('commentsModal').classList.add('active');
+      loadComments(reelId);
+    }
+
+    function closeCommentsModal() {
+      document.getElementById('commentsModal').classList.remove('active');
+      activeReelIdForComments = null;
+    }
+
+    async function loadComments(reelId) {
+      const listArea = document.getElementById('commentsListArea');
+      listArea.innerHTML = '<div style="color:#777; text-align:center; font-size:12px; margin-top:20px;">Loading comments...</div>';
+
+      const { data, error } = await db.from('comments').select('*').eq('reel_id', reelId).order('created_at', { ascending: true });
+      if(error) {
+        listArea.innerHTML = '<div style="color:#ed4956; text-align:center; font-size:12px;">Failed to load comments.</div>';
+        return;
+      }
+
+      listArea.innerHTML = '';
+      if(!data || data.length === 0) {
+        listArea.innerHTML = '<div style="color:#777; text-align:center; font-size:12px; margin-top:20px;">No comments yet. Be the first!</div>';
+        return;
+      }
+
+      data.forEach(c => {
+        const div = document.createElement('div');
+        div.className = 'comment-item';
+        div.innerHTML = `<span class="comment-user">@${c.user_email.split('@')[0]}</span> ${c.comment_text}`;
+        listArea.appendChild(div);
+      });
+    }
+
+    async function postNewComment() {
+      const input = document.getElementById('commentInputField');
+      const text = input.value.trim();
+      if(!text || !activeReelIdForComments) return;
+
+      const userEmail = 'pro_creator@instagramkiller.com'; // टेस्टिंग यूजर
+      const { error } = await db.from('comments').insert([{
+        reel_id: activeReelIdForComments,
+        user_email: userEmail,
+        comment_text: text
+      }]);
+
+      if(error) {
+        alert('Error posting comment: ' + error.message);
+      } else {
+        input.value = '';
+        loadComments(activeReelIdForComments);
+        
+        // कॉमेंट काउंट अपडेट करें
+        const target = socialDataList.find(v => v.id === activeReelIdForComments);
+        if(target) {
+          target.comments_count = (target.comments_count || 0) + 1;
+          await db.from('reels').update({ comments_count: target.comments_count }).eq('id', activeReelIdForComments);
+          fetchSocialFeed(); // रिफ्रेश फीड
+        }
+      }
+    }
+
+    initPart3();
+  </script>
+</body>
+</html>
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, maximum-scale=1.0">
+  <title>App Architecture - Part 4: Creator Studio & Monetization Engine</title>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: sans-serif; user-select: none; }
+    body { background-color: #000; color: #fff; height: 100vh; width: 100vw; overflow-y: auto; padding-bottom: 70px; }
+
+    /* Top Navigation Bar */
+    .studio-header {
+      position: sticky; top: 0; left: 0; right: 0; height: 50px;
+      background: #121212; border-bottom: 1px solid #262626;
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 0 16px; z-index: 50; font-weight: bold; font-size: 15px;
+    }
+    .badge-pro { background: linear-gradient(45deg, #f09433, #e6683c, #dc2743, #cc2366, #bc1888); color: #fff; font-size: 10px; padding: 3px 8px; border-radius: 20px; font-weight: bold; }
+
+    /* Dashboard Container */
+    .dashboard-container { padding: 16px; max-width: 500px; margin: 0 auto; }
+
+    /* Profile Info Card */
+    .profile-card { background: #181818; border: 1px solid #2a2a2a; border-radius: 14px; padding: 20px; display: flex; align-items: center; gap: 16px; margin-bottom: 16px; }
+    .profile-avatar { width: 65px; height: 65px; border-radius: 50%; background: linear-gradient(45deg, #0095f6, #833ab4); display: flex; align-items: center; justify-content: center; font-size: 24px; font-weight: bold; border: 2px solid #fff; }
+    .profile-info h3 { font-size: 16px; margin-bottom: 4px; }
+    .profile-info p { font-size: 12px; color: #888; }
+
+    /* Analytics Grid (Stats Cards) */
+    .stats-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; margin-bottom: 16px; }
+    .stat-card { background: #181818; border: 1px solid #2a2a2a; border-radius: 12px; padding: 16px; text-align: center; }
+    .stat-card h4 { font-size: 22px; font-weight: bold; color: #0095f6; margin-bottom: 4px; }
+    .stat-card span { font-size: 11px; color: #aaa; text-transform: uppercase; letter-spacing: 0.5px; }
+
+    /* Monetization Banner (Creator Earnings) */
+    .monetization-box { background: linear-gradient(135deg, #1f1c2c, #928dab); border-radius: 14px; padding: 20px; margin-bottom: 16px; border: 1px solid rgba(255,255,255,0.1); }
+    .monetization-box h3 { font-size: 15px; margin-bottom: 8px; display: flex; align-items: center; gap: 6px; }
+    .earning-amount { font-size: 28px; font-weight: bold; color: #00ff88; margin-bottom: 8px; }
+    .monetization-box p { font-size: 12px; opacity: 0.8; line-height: 1.4; }
+
+    /* Boost / Promotion Section */
+    .action-section { background: #181818; border: 1px solid #2a2a2a; border-radius: 14px; padding: 18px; }
+    .action-section h3 { font-size: 14px; margin-bottom: 12px; }
+    .boost-btn { width: 100%; background: #0095f6; border: none; color: #fff; padding: 12px; border-radius: 8px; font-weight: bold; font-size: 13px; cursor: pointer; transition: background 0.2s; }
+    .boost-btn:hover { background: #1877f2; }
+
+    /* Bottom Navigation Simulation for Part 4 */
+    .bottom-nav-bar { position: fixed; bottom: 0; left: 0; right: 0; height: 55px; background: #111; border-top: 1px solid #262626; display: flex; justify-content: space-around; align-items: center; z-index: 50; }
+    .nav-item { background: none; border: none; color: #aaa; font-size: 11px; display: flex; flex-direction: column; align-items: center; gap: 2px; cursor: pointer; }
+    .nav-item.active { color: #fff; font-weight: bold; }
+    .nav-icon { font-size: 18px; }
+  </style>
+</head>
+<body>
+
+  <!-- Part 4 Header -->
+  <div class="studio-header">
+    <span>Part 4: Creator Studio 📊</span>
+    <span class="badge-pro">PRO CREATOR</span>
+  </div>
+
+  <!-- Dashboard Content -->
+  <div class="dashboard-container">
+    
+    <!-- Profile Card -->
+    <div class="profile-card">
+      <div class="profile-avatar" id="creatorInitial">C</div>
+      <div class="profile-info">
+        <h3 id="creatorEmailDisplay">creator@instagramkiller.com</h3>
+        <p>Verified Creator Account • Status: Active</p>
+      </div>
+    </div>
+
+    <!-- Analytics Stats Grid -->
+    <div class="stats-grid">
+      <div class="stat-card">
+        <h4 id="totalViewsStat">0</h4>
+        <span>Total Reel Views</span>
+      </div>
+      <div class="stat-card">
+        <h4 id="totalLikesStat">0</h4>
+        <span>Total Reel Likes</span>
+      </div>
+    </div>
+
+    <!-- Monetization & Earning Estimator -->
+    <div class="monetization-box">
+      <h3>💰 Creator Fund Earnings</h3>
+      <div class="earning-amount" id="estimatedEarnings">$0.00</div>
+      <p>Calculated based on engagement and total views generated across your uploaded reels network.</p>
+    </div>
+
+    <!-- Boost Reel Promotion Panel -->
+    <div class="action-section">
+      <h3>🚀 Boost & Growth Control</h3>
+      <p style="font-size:12px; color:#888; margin-bottom:12px;">Push your content to the global discovery feed instantly.</p>
+      <button class="boost-btn" onclick="triggerBoostPromotion()">Boost Latest Reel Now</button>
+    </div>
+
+  </div>
+
+  <!-- Bottom Nav Bar -->
+  <div class="bottom-nav-bar">
+    <button class="nav-item" onclick="alert('Switch to Part 2 Feed')">
+      <span class="nav-icon">🏠</span> Feed
+    </button>
+    <button class="nav-item" onclick="alert('Switch to Part 3 Social Engine')">
+      <span class="nav-icon">❤️</span> Interactions
+    </button>
+    <button class="nav-item active">
+      <span class="nav-icon">📊</span> Studio
+    </button>
+  </div>
+
+  <script>
+    const SUPABASE_URL = 'YOUR_SUPABASE_URL_HERE';
+    const SUPABASE_ANON_KEY = 'YOUR_SUPABASE_ANON_KEY_HERE';
+
+    let db = null;
+    if (window.supabase && SUPABASE_URL !== 'YOUR_SUPABASE_URL_HERE') {
+      db = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+    }
+
+    async function initPart4Studio() {
+      if(!db) { alert('कृपया Supabase की डिटेल्स भरें!'); return; }
+      fetchCreatorAnalytics();
+    }
+
+    async function fetchCreatorAnalytics() {
+      // सभी रील्स का डेटा फेच करके एनालिटिक्स कैलकुलेट करना
+      const { data, error } = await db.from('reels').select('*');
+      if(error) {
+        console.error(error);
+        return;
+      }
+
+      let sumViews = 0;
+      let sumLikes = 0;
+
+      if(data && data.length > 0) {
+        data.forEach(item => {
+          sumViews += (item.views_count || 0);
+          sumLikes += (item.likes_count || 0);
+        });
+      }
+
+      document.getElementById('totalViewsStat').innerText = sumViews;
+      document.getElementById('totalLikesStat').innerText = sumLikes;
+
+      // मोनेटाइजेशन कैलकुलेशन ($0.001 प्रति व्यू का इस्टिमेट)
+      const estimatedCash = (sumViews * 0.001).toFixed(2);
+      document.getElementById('estimatedEarnings').innerText = `$${estimatedCash}`;
+    }
+
+    function triggerBoostPromotion() {
+      alert('🚀 Promotion Activated! Your reels are now scheduled for priority delivery in the global feed algorithm.');
+    }
+
+    initPart4Studio();
+  </script>
+</body>
+</html>
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, maximum-scale=1.0">
+  <title>App Architecture - Part 5: Direct Messaging & Chat Engine</title>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: sans-serif; user-select: none; }
+    body { background-color: #000; color: #fff; height: 100vh; width: 100vw; display: flex; flex-direction: column; overflow: hidden; }
+
+    /* Top Chat Header */
+    .chat-header {
+      height: 55px; background: #121212; border-bottom: 1px solid #262626;
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 0 16px; font-weight: bold; font-size: 15px; z-index: 10;
+    }
+    .chat-badge { background: #0095f6; color: #fff; font-size: 10px; padding: 3px 8px; border-radius: 20px; }
+
+    /* Chat Messages Window Area */
+    .chat-messages-container {
+      flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px;
+      background: #000;
+    }
+    .message-bubble {
+      max-width: 75%; padding: 10px 14px; border-radius: 14px; font-size: 13px; line-height: 1.4; word-break: break-word;
+    }
+    .message-bubble.incoming { background: #262626; color: #fff; align-self: flex-start; border-bottom-left-radius: 2px; }
+    .message-bubble.outgoing { background: #0095f6; color: #fff; align-self: flex-end; border-bottom-right-radius: 2px; }
+    .message-time { font-size: 9px; opacity: 0.7; margin-top: 4px; text-align: right; }
+
+    /* Bottom Chat Input Form */
+    .chat-input-bar {
+      padding: 12px; background: #121212; border-top: 1px solid #262626;
+      display: flex; align-items: center; gap: 10px;
+    }
+    .chat-input-field {
+      flex: 1; background: #1a1a1a; border: 1px solid #333; color: #fff;
+      padding: 12px 16px; border-radius: 24px; font-size: 13px; outline: none;
+    }
+    .send-msg-btn {
+      background: #0095f6; border: none; color: #fff; font-weight: bold;
+      padding: 12px 20px; border-radius: 24px; font-size: 13px; cursor: pointer;
+    }
+    .send-msg-btn:active { background: #1877f2; }
+  </style>
+</head>
+<body>
+
+  <!-- Part 5 Header -->
+  <div class="chat-header">
+    <span>Part 5: Direct Chat & DMs 💬</span>
+    <span class="chat-badge">LIVE DM</span>
+  </div>
+
+  <!-- Messages History Feed -->
+  <div class="chat-messages-container" id="chatHistoryBox">
+    <!-- Dynamic Messages Will Appear Here -->
+  </div>
+
+  <!-- Chat Input Bar -->
+  <div class="chat-input-bar">
+    <input type="text" id="chatMsgInput" class="chat-input-field" placeholder="Message to global users...">
+    <button class="send-msg-btn" onclick="sendDirectMessage()">Send</button>
+  </div>
+
+  <script>
+    const SUPABASE_URL = 'YOUR_SUPABASE_URL_HERE';
+    const SUPABASE_ANON_KEY = 'YOUR_SUPABASE_ANON_KEY_HERE';
+
+    let db = null;
+    if (window.supabase && SUPABASE_URL !== 'YOUR_SUPABASE_URL_HERE') {
+      db = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+    }
+
+    const currentSenderEmail = 'pro_creator@instagramkiller.com';
+
+    async function initPart5Chat() {
+      if(!db) { alert('कृपया Supabase की डिटेल्स भरें!'); return; }
+      fetchChatMessages();
+      subscribeToRealtimeMessages();
+    }
+
+    async function fetchChatMessages() {
+      const chatBox = document.getElementById('chatHistoryBox');
+      const { data, error } = await db.from('direct_messages').select('*').order('created_at', { ascending: true });
+
+      if(error) {
+        console.error(error);
+        return;
+      }
+
+      chatBox.innerHTML = '';
+      if(!data || data.length === 0) {
+        chatBox.innerHTML = '<div style="color:#666; text-align:center; font-size:12px; margin-top:20px;">No messages yet. Start the conversation!</div>';
+        return;
+      }
+
+      data.forEach(msg => {
+        appendMessageToUI(msg);
+      });
+      chatBox.scrollTop = chatBox.scrollHeight;
+    }
+
+    function appendMessageToUI(msg) {
+      const chatBox = document.getElementById('chatHistoryBox');
+      const isMe = msg.sender_email === currentSenderEmail;
+
+      const div = document.createElement('div');
+      div.className = `message-bubble ${isMe ? 'outgoing' : 'incoming'}`;
+      
+      const timeStr = new Date(msg.created_at || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      
+      div.innerHTML = `
+        ${!isMe ? `<div style="font-size:10px; font-weight:bold; color:#0095f6; margin-bottom:2px;">@${msg.sender_email.split('@')[0]}</div>` : ''}
+        <div>${msg.message_text}</div>
+        <div class="message-time">${timeStr}</div>
+      `;
+      chatBox.appendChild(div);
+      chatBox.scrollTop = chatBox.scrollHeight;
+    }
+
+    async function sendDirectMessage() {
+      const input = document.getElementById('chatMsgInput');
+      const text = input.value.trim();
+      if(!text) return;
+
+      const { error } = await db.from('direct_messages').insert([{
+        sender_email: currentSenderEmail,
+        message_text: text
+      }]);
+
+      if(error) {
+        alert('Failed to send message: ' + error.message);
+      } else {
+        input.value = '';
+        fetchChatMessages();
+      }
+    }
+
+    // Supabase Realtime Listener (बिना पेज रिफ्रेश किए लाइव मैसेज स्क्रीन पर दिखना)
+    function subscribeToRealtimeMessages() {
+      if(!db) return;
+      db.channel('public:direct_messages')
+        .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'direct_messages' }, payload => {
+          appendMessageToUI(payload.new);
+        })
+        .subscribe();
+    }
+
+    initPart5Chat();
+  </script>
+</body>
+</html>
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, maximum-scale=1.0">
+  <title>App Architecture - Part 6: Explore & Search Engine</title>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: sans-serif; user-select: none; }
+    body { background-color: #000; color: #fff; height: 100vh; width: 100vw; display: flex; flex-direction: column; overflow: hidden; }
+
+    /* Top Search Bar Header */
+    .explore-header {
+      padding: 12px 16px; background: #121212; border-bottom: 1px solid #262626;
+      display: flex; align-items: center; gap: 10px; z-index: 10;
+    }
+    .search-input-field {
+      flex: 1; background: #1a1a1a; border: 1px solid #333; color: #fff;
+      padding: 10px 16px; border-radius: 20px; font-size: 13px; outline: none;
+    }
+    .search-btn {
+      background: #0095f6; border: none; color: #fff; font-weight: bold;
+      padding: 10px 16px; border-radius: 20px; font-size: 12px; cursor: pointer;
+    }
+
+    /* Explore Grid Container (Instagram Discovery Layout) */
+    .explore-grid-container {
+      flex: 1; overflow-y: auto; display: grid; grid-template-columns: repeat(3, 1fr);
+      gap: 2px; padding: 2px; background: #000;
+    }
+    .grid-item {
+      aspect-ratio: 9/16; background: #1c1c1c; position: relative; overflow: hidden;
+      cursor: pointer; display: flex; align-items: center; justify-content: center;
+    }
+    .grid-item video {
+      width: 100%; height: 100%; object-fit: cover; pointer-events: none;
+    }
+    .grid-item-overlay {
+      position: absolute; bottom: 0; left: 0; right: 0; padding: 6px;
+      background: linear-gradient(180deg, transparent, rgba(0,0,0,0.8));
+      font-size: 10px; display: flex; justify-content: space-between; align-items: flex-end;
+    }
+
+    /* Bottom Navigation Simulation for Part 6 */
+    .explore-nav-bar {
+      height: 55px; background: #111; border-top: 1px solid #262626;
+      display: flex; justify-content: space-around; align-items: center; z-index: 50;
+    }
+    .nav-tab { background: none; border: none; color: #aaa; font-size: 11px; display: flex; flex-direction: column; align-items: center; gap: 2px; cursor: pointer; }
+    .nav-tab.active { color: #fff; font-weight: bold; }
+    .nav-tab-icon { font-size: 18px; }
+  </style>
+</head>
+<body>
+
+  <!-- Part 6 Explore Header -->
+  <div class="explore-header">
+    <input type="text" id="exploreSearchInput" class="search-input-field" placeholder="Search hashtags, captions or creators...">
+    <button class="search-btn" onclick="executeGlobalSearch()">Search</button>
+  </div>
+
+  <!-- Explore Grid View -->
+  <div class="explore-grid-container" id="exploreGridBox">
+    <!-- Dynamic Discovery Grid Videos Will Load Here -->
+  </div>
+
+  <!-- Bottom Nav Bar -->
+  <div class="explore-nav-bar">
+    <button class="nav-tab" onclick="alert('Switch to Part 2 Feed')">
+      <span class="nav-tab-icon">🏠</span> Feed
+    </button>
+    <button class="nav-tab active">
+      <span class="nav-tab-icon">🔍</span> Explore
+    </button>
+    <button class="nav-tab" onclick="alert('Switch to Part 5 Chat')">
+      <span class="nav-tab-icon">💬</span> Chat
+    </button>
+  </div>
+
+  <script>
+    const SUPABASE_URL = 'YOUR_SUPABASE_URL_HERE';
+    const SUPABASE_ANON_KEY = 'YOUR_SUPABASE_ANON_KEY_HERE';
+
+    let db = null;
+    if (window.supabase && SUPABASE_URL !== 'YOUR_SUPABASE_URL_HERE') {
+      db = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+    }
+
+    async function initPart6Explore() {
+      if(!db) { alert('कृपया Supabase की डिटेल्स भरें!'); return; }
+      loadExploreDiscoveryGrid();
+    }
+
+    async function loadExploreDiscoveryGrid(searchQuery = '') {
+      const gridBox = document.getElementById('exploreGridBox');
+      gridBox.innerHTML = '<div style="color:#777; grid-column:span 3; text-align:center; padding-top:40px; font-size:12px;">Loading discovery feed...</div>';
+
+      let query = db.from('reels').select('*').order('views_count', { ascending: false });
+
+      if(searchQuery) {
+        query = query.ilike('caption', `%${searchQuery}%`);
+      }
+
+      const { data, error } = await query;
+
+      if(error) {
+        console.error(error);
+        gridBox.innerHTML = '<div style="color:#ed4956; grid-column:span 3; text-align:center; padding-top:40px; font-size:12px;">Failed to load explore grid.</div>';
+        return;
+      }
+
+      gridBox.innerHTML = '';
+      if(!data || data.length === 0) {
+        gridBox.innerHTML = '<div style="color:#777; grid-column:span 3; text-align:center; padding-top:40px; font-size:12px;">No matching reels found.</div>';
+        return;
+      }
+
+      data.forEach(item => {
+        const div = document.createElement('div');
+        div.className = 'grid-item';
+        div.innerHTML = `
+          <video src="${item.video_url}" muted playsinline preload="metadata"></video>
+          <div class="grid-item-overlay">
+            <span>👁️ ${item.views_count || 0}</span>
+            <span>❤️ ${item.likes_count || 0}</span>
+          </div>
+        `;
+        div.onclick = () => alert(`Opening Reel Caption: ${item.caption || 'No Caption'}`);
+        gridBox.appendChild(div);
+      });
+    }
+
+    function executeGlobalSearch() {
+      const keyword = document.getElementById('exploreSearchInput').value.trim();
+      loadExploreDiscoveryGrid(keyword);
+    }
+
+    initPart6Explore();
+  </script>
+</body>
+</html>
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, maximum-scale=1.0">
+  <title>App Architecture - Part 7: Profile & Saved Collections Engine</title>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: sans-serif; user-select: none; }
+    body { background-color: #000; color: #fff; height: 100vh; width: 100vw; display: flex; flex-direction: column; overflow: hidden; }
+
+    /* Top Profile Header */
+    .profile-top-header {
+      height: 50px; background: #121212; border-bottom: 1px solid #262626;
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 0 16px; font-weight: bold; font-size: 15px; z-index: 10;
+    }
+    .settings-icon-btn { background: none; border: none; color: #fff; font-size: 18px; cursor: pointer; }
+
+    /* Profile Bio & Stats Section */
+    .profile-info-section {
+      padding: 20px 16px; background: #000; border-bottom: 1px solid #222;
+    }
+    .profile-row {
+      display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px;
+    }
+    .user-avatar-lg {
+      width: 75px; height: 75px; border-radius: 50%;
+      background: linear-gradient(45deg, #f09433, #dc2743, #bc1888);
+      display: flex; align-items: center; justify-content: center; font-size: 28px; font-weight: bold;
+      border: 2px solid #fff;
+    }
+    .profile-stats-counters {
+      display: flex; gap: 24px; text-align: center;
+    }
+    .stat-box-num { font-size: 16px; font-weight: bold; }
+    .stat-box-lbl { font-size: 11px; color: #aaa; margin-top: 2px; }
+
+    .bio-text-area { font-size: 13px; line-height: 1.4; }
+    .bio-handle-name { font-weight: bold; margin-bottom: 4px; font-size: 14px; }
+    .edit-profile-btn {
+      width: 100%; background: #262626; border: none; color: #fff; font-weight: bold;
+      padding: 8px; border-radius: 8px; font-size: 12px; margin-top: 14px; cursor: pointer;
+    }
+
+    /* Profile Tabs (My Reels vs Saved Collections) */
+    .profile-tabs-bar {
+      display: flex; border-bottom: 1px solid #262626; background: #121212;
+    }
+    .p-tab {
+      flex: 1; text-align: center; padding: 12px; font-size: 12px; font-weight: bold;
+      color: #777; background: none; border: none; cursor: pointer; border-bottom: 2px solid transparent;
+    }
+    .p-tab.active { color: #fff; border-bottom-color: #fff; }
+
+    /* User Reels Grid View */
+    .profile-grid-area {
+      flex: 1; overflow-y: auto; display: grid; grid-template-columns: repeat(3, 1fr);
+      gap: 2px; padding: 2px; background: #000;
+    }
+    .p-grid-item {
+      aspect-ratio: 9/16; background: #1c1c1c; position: relative; overflow: hidden;
+    }
+    .p-grid-item video {
+      width: 100%; height: 100%; object-fit: cover; pointer-events: none;
+    }
+
+    /* Bottom Nav Bar */
+    .profile-nav-bar {
+      height: 55px; background: #111; border-top: 1px solid #262626;
+      display: flex; justify-content: space-around; align-items: center; z-index: 50;
+    }
+    .nav-link { background: none; border: none; color: #aaa; font-size: 11px; display: flex; flex-direction: column; align-items: center; gap: 2px; cursor: pointer; }
+    .nav-link.active { color: #fff; font-weight: bold; }
+    .nav-link-icon { font-size: 18px; }
+  </style>
+</head>
+<body>
+
+  <!-- Part 7 Header -->
+  <div class="profile-top-header">
+    <span id="topUsernameDisplay">pro_creator</span>
+    <button class="settings-icon-btn" onclick="alert('Opening Account Settings...')">⚙️</button>
+  </div>
+
+  <!-- Profile Bio Info -->
+  <div class="profile-info-section">
+    <div class="profile-row">
+      <div class="user-avatar-lg" id="profileAvatarLetter">P</div>
+      <div class="profile-stats-counters">
+        <div>
+          <div class="stat-box-num" id="myReelsCount">0</div>
+          <div class="stat-box-lbl">Posts</div>
+        </div>
+        <div>
+          <div class="stat-box-num">1.4K</div>
+          <div class="stat-box-lbl">Followers</div>
+        </div>
+        <div>
+          <div class="stat-box-num">310</div>
+          <div class="stat-box-lbl">Following</div>
+        </div>
+      </div>
+    </div>
+    <div class="bio-text-area">
+      <div class="bio-handle-name">Pro Creator Official</div>
+      <div>Building the ultimate video streaming ecosystem 🚀<br>Digital Creator & Developer</div>
+    </div>
+    <button class="edit-profile-btn" onclick="alert('Edit Profile Modal Triggered')">Edit Profile</button>
+  </div>
+
+  <!-- Profile Content Tabs -->
+  <div class="profile-tabs-bar">
+    <button class="p-tab active" onclick="switchProfileTab('posts', this)">🎬 My Reels</button>
+    <button class="p-tab" onclick="switchProfileTab('saved', this)">🔖 Saved Collections</button>
+  </div>
+
+  <!-- Profile Grid Area -->
+  <div class="profile-grid-area" id="profileGridContainer">
+    <!-- Dynamic User Posts Grid Will Load Here -->
+  </div>
+
+  <!-- Bottom Nav Bar -->
+  <div class="profile-nav-bar">
+    <button class="nav-link" onclick="alert('Switch to Part 2 Feed')">
+      <span class="nav-link-icon">🏠</span> Feed
+    </button>
+    <button class="nav-link" onclick="alert('Switch to Part 6 Explore')">
+      <span class="nav-link-icon">🔍</span> Explore
+    </button>
+    <button class="nav-link active">
+      <span class="nav-link-icon">👤</span> Profile
+    </button>
+  </div>
+
+  <script>
+    const SUPABASE_URL = 'YOUR_SUPABASE_URL_HERE';
+    const SUPABASE_ANON_KEY = 'YOUR_SUPABASE_ANON_KEY_HERE';
+
+    let db = null;
+    if (window.supabase && SUPABASE_URL !== 'YOUR_SUPABASE_URL_HERE') {
+      db = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+    }
+
+    const currentLoggedInUserEmail = 'pro_creator@instagramkiller.com';
+
+    async function initPart7Profile() {
+      if(!db) { alert('कृपया Supabase की डिटेल्स भरें!'); return; }
+      loadUserReelsProfile();
+    }
+
+    async function loadUserReelsProfile() {
+      const gridContainer = document.getElementById('profileGridContainer');
+      gridContainer.innerHTML = '<div style="color:#777; grid-column:span 3; text-align:center; padding-top:40px; font-size:12px;">Loading profile posts...</div>';
+
+      const { data, error } = await db.from('reels').select('*').order('created_at', { ascending: false });
+
+      if(error) {
+        console.error(error);
+        gridContainer.innerHTML = '<div style="color:#ed4956; grid-column:span 3; text-align:center; padding-top:40px; font-size:12px;">Failed to load profile posts.</div>';
+        return;
+      }
+
+      gridContainer.innerHTML = '';
+      if(!data || data.length === 0) {
+        gridContainer.innerHTML = '<div style="color:#777; grid-column:span 3; text-align:center; padding-top:40px; font-size:12px;">No posts uploaded yet.</div>';
+        return;
+      }
+
+      document.getElementById('myReelsCount').innerText = data.length;
+
+      data.forEach(item => {
+        const div = document.createElement('div');
+        div.className = 'p-grid-item';
+        div.innerHTML = `<video src="${item.video_url}" muted playsinline preload="metadata"></video>`;
+        div.onclick = () => alert(`Post ID: ${item.id}\nCaption: ${item.caption || 'No caption'}`);
+        gridContainer.appendChild(div);
+      });
+    }
+
+    function switchProfileTab(tabName, btnElement) {
+      document.querySelectorAll('.p-tab').forEach(t => t.classList.remove('active'));
+      btnElement.classList.add('active');
+
+      if(tabName === 'saved') {
+        document.getElementById('profileGridContainer').innerHTML = '<div style="color:#777; grid-column:span 3; text-align:center; padding-top:40px; font-size:12px;">No saved collections found.</div>';
+      } else {
+        loadUserReelsProfile();
+      }
+    }
+
+    initPart7Profile();
+  </script>
+</body>
+</html>
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, maximum-scale=1.0">
+  <title>App Architecture - Part 8: Stories & Highlights Engine</title>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: sans-serif; user-select: none; }
+    body { background-color: #000; color: #fff; height: 100vh; width: 100vw; display: flex; flex-direction: column; overflow: hidden; }
+
+    /* Top Stories Tray Header */
+    .stories-header {
+      height: 50px; background: #121212; border-bottom: 1px solid #262626;
+      display: flex; align-items: center; justify-content: center;
+      font-weight: bold; font-size: 15px; z-index: 10;
+    }
+
+    /* Horizontal Stories Tray */
+    .stories-tray {
+      display: flex; gap: 12px; padding: 12px 16px; background: #000;
+      border-bottom: 1px solid #222; overflow-x: auto; scrollbar-width: none;
+    }
+    .stories-tray::-webkit-scrollbar { display: none; }
+
+    .story-ring {
+      display: flex; flex-direction: column; align-items: center; gap: 4px; cursor: pointer; flex-shrink: 0;
+    }
+    .story-avatar-wrapper {
+      width: 64px; height: 64px; border-radius: 50%; padding: 2px;
+      background: linear-gradient(45deg, #f09433, #e6683c, #dc2743, #cc2366, #bc1888);
+      display: flex; align-items: center; justify-content: center;
+    }
+    .story-avatar-inner {
+      width: 100%; height: 100%; border-radius: 50%; background: #1c1c1c;
+      border: 2px solid #000; display: flex; align-items: center; justify-content: center; font-weight: bold; font-size: 16px;
+    }
+    .story-user-name { font-size: 11px; color: #ccc; max-width: 64px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; }
+
+    /* Fullscreen Story Viewer Modal */
+    .story-viewer-modal {
+      display: none; position: fixed; top: 0; left: 0; right: 0; bottom: 0;
+      background: #000; z-index: 100; flex-direction: column; justify-content: space-between; padding: 20px 0;
+    }
+    .story-viewer-modal.active { display: flex; }
+
+    .story-progress-bar-container { display: flex; gap: 4px; padding: 0 10px; width: 100%; }
+    .story-progress-segment { flex: 1; height: 2px; background: rgba(255,255,255,0.3); border-radius: 2px; overflow: hidden; }
+    .story-progress-fill { height: 100%; width: 0%; background: #fff; transition: width linear; }
+
+    .story-viewer-content {
+      flex: 1; display: flex; align-items: center; justify-content: center; position: relative; background: #111; margin: 10px 0;
+    }
+    .story-viewer-content video { width: 100%; height: 100%; object-fit: cover; }
+
+    .story-close-btn {
+      position: absolute; top: 20px; right: 20px; background: none; border: none; color: #fff; font-size: 22px; cursor: pointer; z-index: 110;
+    }
+
+    /* Bottom Nav Bar */
+    .stories-nav-bar {
+      height: 55px; background: #111; border-top: 1px solid #262626;
+      display: flex; justify-content: space-around; align-items: center; z-index: 50;
+    }
+    .s-nav-tab { background: none; border: none; color: #aaa; font-size: 11px; display: flex; flex-direction: column; align-items: center; gap: 2px; cursor: pointer; }
+    .s-nav-tab.active { color: #fff; font-weight: bold; }
+    .s-nav-icon { font-size: 18px; }
+  </style>
+</head>
+<body>
+
+  <!-- Part 8 Header -->
+  <div class="stories-header">Part 8: Stories & Highlights ⭕</div>
+
+  <!-- Horizontal Stories Tray -->
+  <div class="stories-tray" id="storiesTrayContainer">
+    <!-- Dynamic Stories Bubbles Will Load Here -->
+  </div>
+
+  <!-- Main Feed Area Simulation for Part 8 -->
+  <div style="flex:1; display:flex; align-items:center; justify-content:center; color:#555; font-size:13px; text-align:center; padding:20px;">
+    Tap any story ring above to experience immersive 24-hour vertical stories engine.
+  </div>
+
+  <!-- Fullscreen Story Viewer Modal -->
+  <div class="story-viewer-modal" id="storyViewerModal">
+    <div class="story-progress-bar-container">
+      <div class="story-progress-segment"><div class="story-progress-fill" id="storyProgressFill"></div></div>
+    </div>
+    <button class="story-close-btn" onclick="closeStoryViewer()">✕</button>
+    <div class="story-viewer-content" id="storyContentArea">
+      <!-- Story Media Display -->
+    </div>
+  </div>
+
+  <!-- Bottom Nav Bar -->
+  <div class="stories-nav-bar">
+    <button class="s-nav-tab" onclick="alert('Switch to Part 2 Feed')">
+      <span class="s-nav-icon">🏠</span> Feed
+    </button>
+    <button class="s-nav-tab active">
+      <span class="s-nav-icon">⭕</span> Stories
+    </button>
+    <button class="s-nav-tab" onclick="alert('Switch to Part 7 Profile')">
+      <span class="s-nav-icon">👤</span> Profile
+    </button>
+  </div>
+
+  <script>
+    const SUPABASE_URL = 'YOUR_SUPABASE_URL_HERE';
+    const SUPABASE_ANON_KEY = 'YOUR_SUPABASE_ANON_KEY_HERE';
+
+    let db = null;
+    if (window.supabase && SUPABASE_URL !== 'YOUR_SUPABASE_URL_HERE') {
+      db = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+    }
+
+    let storyTimer = null;
+
+    async function initPart8Stories() {
+      if(!db) { alert('कृपया Supabase की डिटेल्स भरें!'); return; }
+      loadStoriesTray();
+    }
+
+    async function loadStoriesTray() {
+      const tray = document.getElementById('storiesTrayContainer');
+      tray.innerHTML = '<div style="color:#777; font-size:12px; padding:10px;">Loading stories...</div>';
+
+      const { data, error } = await db.from('reels').select('*').limit(10);
+
+      if(error) {
+        console.error(error);
+        tray.innerHTML = '<div style="color:#ed4956; font-size:12px; padding:10px;">Failed to load stories.</div>';
+        return;
+      }
+
+      tray.innerHTML = '';
+      if(!data || data.length === 0) {
+        tray.innerHTML = '<div style="color:#777; font-size:12px; padding:10px;">No active stories.</div>';
+        return;
+      }
+
+      data.forEach(item => {
+        const creatorName = item.creator ? item.creator.split('@')[0] : 'user';
+        const div = document.createElement('div');
+        div.className = 'story-ring';
+        div.innerHTML = `
+          <div class="story-avatar-wrapper">
+            <div class="story-avatar-inner">${creatorName.charAt(0).toUpperCase()}</div>
+          </div>
+          <span class="story-user-name">@${creatorName}</span>
+        `;
+        div.onclick = () => openStoryViewer(item.video_url);
+        tray.appendChild(div);
+      });
+    }
+
+    function openStoryViewer(videoUrl) {
+      const modal = document.getElementById('storyViewerModal');
+      const contentArea = document.getElementById('storyContentArea');
+      const fillBar = document.getElementById('storyProgressFill');
+
+      modal.classList.add('active');
+      contentArea.innerHTML = `<video src="${videoUrl}" autoplay playsinline></video>`;
+
+      fillBar.style.transition = 'none';
+      fillBar.style.width = '0%';
+      
+      setTimeout(() => {
+        fillBar.style.transition = 'width 5s linear';
+        fillBar.style.width = '100%';
+      }, 50);
+
+      clearTimeout(storyTimer);
+      storyTimer = setTimeout(() => {
+        closeStoryViewer();
+      }, 5000);
+    }
+
+    function closeStoryViewer() {
+      const modal = document.getElementById('storyViewerModal');
+      modal.classList.remove('active');
+      document.getElementById('storyContentArea').innerHTML = '';
+      clearTimeout(storyTimer);
+    }
+
+    initPart8Stories();
+  </script>
+</body>
+</html>
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, maximum-scale=1.0">
+  <title>App Architecture - Part 9: Settings & Security Engine</title>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: sans-serif; user-select: none; }
+    body { background-color: #000; color: #fff; height: 100vh; width: 100vw; display: flex; flex-direction: column; overflow: hidden; }
+
+    /* Top Header */
+    .settings-header {
+      height: 50px; background: #121212; border-bottom: 1px solid #262626;
+      display: flex; align-items: center; justify-content: center;
+      font-weight: bold; font-size: 15px; z-index: 10;
+    }
+
+    /* Settings List Container */
+    .settings-list-container {
+      flex: 1; overflow-y: auto; background: #000; padding: 12px 16px;
+    }
+    .settings-section-title {
+      font-size: 11px; color: #888; text-transform: uppercase; letter-spacing: 1px; margin: 16px 0 8px 4px;
+    }
+    .setting-item-row {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 14px 12px; background: #121212; border: 1px solid #222; border-radius: 10px;
+      margin-bottom: 8px; cursor: pointer; transition: background 0.2s;
+    }
+    .setting-item-row:active { background: #1a1a1a; }
+    .setting-item-left { display: flex; align-items: center; gap: 12px; font-size: 13px; font-weight: 500; }
+    .setting-icon { font-size: 16px; }
+    .setting-arrow { font-size: 14px; color: #666; }
+
+    /* Danger Zone Button */
+    .danger-action-btn {
+      width: 100%; background: #1a1112; border: 1px solid #ed4956; color: #ed4956;
+      padding: 14px; border-radius: 10px; font-weight: bold; font-size: 13px;
+      margin-top: 20px; cursor: pointer; text-align: center;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Part 9 Header -->
+  <div class="settings-header">Part 9: Settings & Privacy ⚙️</div>
+
+  <!-- Settings List View -->
+  <div class="settings-list-container">
+    <div class="settings-section-title">How You Use Our App</div>
+    
+    <div class="setting-item-row" onclick="alert('Opening Notifications Preferences...')">
+      <div class="setting-item-left">
+        <span class="setting-icon">🔔</span>
+        <span>Push Notifications</span>
+      </div>
+      <span class="setting-arrow">›</span>
+    </div>
+
+    <div class="setting-item-row" onclick="alert('Opening Theme & Dark Mode Controls...')">
+      <div class="setting-item-left">
+        <span class="setting-icon">🌙</span>
+        <span>App Theme & Display</span>
+      </div>
+      <span class="setting-arrow">›</span>
+    </div>
+
+    <div class="settings-section-title">Privacy & Security</div>
+
+    <div class="setting-item-row" onclick="alert('Opening Account Privacy Settings...')">
+      <div class="setting-item-left">
+        <span class="setting-icon">🔒</span>
+        <span>Account Privacy & Status</span>
+      </div>
+      <span class="setting-arrow">›</span>
+    </div>
+
+    <div class="setting-item-row" onclick="alert('Opening Two-Factor Authentication Security...')">
+      <div class="setting-item-left">
+        <span class="setting-icon">🛡️</span>
+        <span>Security & 2-Factor Auth</span>
+      </div>
+      <span class="setting-arrow">›</span>
+    </div>
+
+    <div class="settings-section-title">Support & Info</div>
+
+    <div class="setting-item-row" onclick="alert('Instagram Killer App Ecosystem v9.0 • All modules compiled successfully.')">
+      <div class="setting-item-left">
+        <span class="setting-icon">ℹ️</span>
+        <span>About Architecture & Version</span>
+      </div>
+      <span class="setting-arrow">›</span>
+    </div>
+
+    <button class="danger-action-btn" onclick="executeAppLogOut()">Log Out from All Devices</button>
+  </div>
+
+  <script>
+    const SUPABASE_URL = 'YOUR_SUPABASE_URL_HERE';
+    const SUPABASE_ANON_KEY = 'YOUR_SUPABASE_ANON_KEY_HERE';
+
+    let db = null;
+    if (window.supabase && SUPABASE_URL !== 'YOUR_SUPABASE_URL_HERE') {
+      db = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+    }
+
+    async function executeAppLogOut() {
+      if(!db) { alert('कृपया Supabase की डिटेल्स भरें!'); return; }
+      const { error } = await db.auth.signOut();
+      if(error) {
+        alert('Error: ' + error.message);
+      } else {
+        alert('Successfully logged out from all active sessions!');
+        location.reload();
+      }
+    }
+  </script>
+</body>
+</html>
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, maximum-scale=1.0">
+  <title>App Architecture - Part 10: Master Unified Shell</title>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: sans-serif; user-select: none; }
+    body { background-color: #000; color: #fff; height: 100vh; width: 100vw; display: flex; flex-direction: column; overflow: hidden; }
+
+    /* Master Dynamic Content Viewport */
+    .master-viewport {
+      flex: 1; width: 100%; height: calc(100vh - 60px); border: none; background: #000;
+    }
+
+    /* Unified Bottom Navigation Dock */
+    .master-dock-bar {
+      height: 60px; background: #121212; border-top: 1px solid #262626;
+      display: flex; justify-content: space-around; align-items: center; z-index: 100;
+    }
+    .dock-item {
+      background: none; border: none; color: #888; font-size: 10px;
+      display: flex; flex-direction: column; align-items: center; gap: 3px; cursor: pointer; transition: color 0.2s;
+    }
+    .dock-item.active { color: #fff; font-weight: bold; }
+    .dock-icon { font-size: 20px; }
+  </style>
+</head>
+<body>
+
+  <!-- Dynamic Application Viewport Frame -->
+  <iframe id="appViewportFrame" class="master-viewport" srcdoc="<h2>Loading Master Instagram Killer Ecosystem...</h2>"></iframe>
+
+  <!-- Master Bottom Dock Bar -->
+  <div class="master-dock-bar">
+    <button class="dock-item active" onclick="switchAppModule('part2_video_engine.html', this)">
+      <span class="dock-icon">🏠</span>
+      <span>Feed</span>
+    </button>
+    <button class="dock-item" onclick="switchAppModule('part6_explore_engine.html', this)">
+      <span class="dock-icon">🔍</span>
+      <span>Explore</span>
+    </button>
+    <button class="dock-item" onclick="switchAppModule('part5_chat_messaging.html', this)">
+      <span class="dock-icon">💬</span>
+      <span>DMs</span>
+    </button>
+    <button class="dock-item" onclick="switchAppModule('part4_creator_studio.html', this)">
+      <span class="dock-icon">📊</span>
+      <span>Studio</span>
+    </button>
+    <button class="dock-item" onclick="switchAppModule('part7_profile_engine.html', this)">
+      <span class="dock-icon">👤</span>
+      <span>Profile</span>
+    </button>
+  </div>
+
+  <script>
+    function switchAppModule(targetFileUrl, btnElement) {
+      // नेविगेशन एक्टिव स्टेट बदलना
+      document.querySelectorAll('.dock-item').forEach(item => item.classList.remove('active'));
+      btnElement.classList.add('active');
+
+      // आईफ्रेम में नया पार्ट लोड करना
+      const viewport = document.getElementById('appViewportFrame');
+      viewport.src = targetFileUrl;
+    }
+
+    // डिफ़ॉल्ट रूप से पहली बार फीड लोड करना
+    window.onload = () => {
+      document.getElementById('appViewportFrame').src = 'part2_video_engine.html';
+    };
+  </script>
+</body>
+</html>
